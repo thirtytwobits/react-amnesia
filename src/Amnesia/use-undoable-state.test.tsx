@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AmnesiaProvider } from "./provider";
 import { useAmnesia } from "./use";
-import { useUndoableState } from "./use-undoable-state";
+import { useUndoableState, useUndoableStateOptional } from "./use-undoable-state";
 
 describe("useUndoableState — reset (Workstream F)", () => {
     it("returns a [value, set, reset] tuple", async () => {
@@ -252,5 +252,198 @@ describe("useUndoableState — coalesceWindowMs pass-through", () => {
 
         expect(screen.getByTestId("value").textContent).toBe("ab");
         expect(screen.getByTestId("depth").textContent).toBe("1");
+    });
+});
+
+describe("useUndoableStateOptional — with provider", () => {
+    it("pushes entries and undo restores the previous value", async () => {
+        function App() {
+            const [count, setCount] = useUndoableStateOptional(0, { label: "increment" });
+            const { undo, canUndo, past } = useAmnesia();
+            return (
+                <div>
+                    <output data-testid="count">{count}</output>
+                    <output data-testid="depth">{past.length}</output>
+                    <button onClick={() => setCount((n) => n + 1)}>inc</button>
+                    <button disabled={!canUndo} onClick={() => undo()}>
+                        undo
+                    </button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(
+            <AmnesiaProvider>
+                <App />
+            </AmnesiaProvider>,
+        );
+
+        await user.click(screen.getByText("inc"));
+        await user.click(screen.getByText("inc"));
+        expect(screen.getByTestId("count").textContent).toBe("2");
+        expect(screen.getByTestId("depth").textContent).toBe("2");
+
+        await user.click(screen.getByText("undo"));
+        expect(screen.getByTestId("count").textContent).toBe("1");
+        expect(screen.getByTestId("depth").textContent).toBe("1");
+    });
+
+    it("pins to options.scopeId and does not pollute other scopes", async () => {
+        function App() {
+            const [value, setValue] = useUndoableStateOptional(0, { scopeId: "opt" });
+            const { past: optPast } = useAmnesia("opt");
+            const { past: defaultPast } = useAmnesia("default");
+            return (
+                <div>
+                    <output data-testid="value">{value}</output>
+                    <output data-testid="opt-depth">{optPast.length}</output>
+                    <output data-testid="default-depth">{defaultPast.length}</output>
+                    <button onClick={() => setValue((n) => n + 1)}>inc</button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(
+            <AmnesiaProvider>
+                <App />
+            </AmnesiaProvider>,
+        );
+
+        await user.click(screen.getByText("inc"));
+        expect(screen.getByTestId("opt-depth").textContent).toBe("1");
+        expect(screen.getByTestId("default-depth").textContent).toBe("0");
+    });
+
+    it("reset clears the bound scope's history", async () => {
+        function App() {
+            const [value, setValue, reset] = useUndoableStateOptional(0);
+            const { canUndo, canRedo, past } = useAmnesia();
+            return (
+                <div>
+                    <output data-testid="value">{value}</output>
+                    <output data-testid="depth">{past.length}</output>
+                    <output data-testid="canUndo">{canUndo ? "y" : "n"}</output>
+                    <output data-testid="canRedo">{canRedo ? "y" : "n"}</output>
+                    <button onClick={() => setValue((n) => n + 1)}>inc</button>
+                    <button onClick={() => reset()}>reset</button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(
+            <AmnesiaProvider>
+                <App />
+            </AmnesiaProvider>,
+        );
+
+        await user.click(screen.getByText("inc"));
+        await user.click(screen.getByText("inc"));
+        expect(screen.getByTestId("depth").textContent).toBe("2");
+
+        await user.click(screen.getByText("reset"));
+        expect(screen.getByTestId("value").textContent).toBe("0");
+        expect(screen.getByTestId("depth").textContent).toBe("0");
+        expect(screen.getByTestId("canUndo").textContent).toBe("n");
+        expect(screen.getByTestId("canRedo").textContent).toBe("n");
+    });
+});
+
+describe("useUndoableStateOptional — without provider", () => {
+    it("does not throw and returns a working [value, set, reset] tuple", async () => {
+        function App() {
+            const [value, setValue, reset] = useUndoableStateOptional(0);
+            return (
+                <div>
+                    <output data-testid="value">{value}</output>
+                    <button onClick={() => setValue((n) => n + 1)}>inc</button>
+                    <button onClick={() => reset()}>reset</button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(<App />);
+
+        await user.click(screen.getByText("inc"));
+        await user.click(screen.getByText("inc"));
+        expect(screen.getByTestId("value").textContent).toBe("2");
+
+        await user.click(screen.getByText("reset"));
+        expect(screen.getByTestId("value").textContent).toBe("0");
+    });
+
+    it("honors the equals option to suppress no-op writes", async () => {
+        function App() {
+            const [value, setValue] = useUndoableStateOptional("abc", {
+                equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+            });
+            return (
+                <div>
+                    <output data-testid="value">{value}</output>
+                    <button onClick={() => setValue("ABC")}>set-upper</button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(<App />);
+
+        await user.click(screen.getByText("set-upper"));
+        expect(screen.getByTestId("value").textContent).toBe("abc");
+    });
+
+    it("reset() restores the initial value; reset(next) overwrites", async () => {
+        function App() {
+            const [value, setValue, reset] = useUndoableStateOptional(() => "a");
+            return (
+                <div>
+                    <output data-testid="value">{value}</output>
+                    <button onClick={() => setValue("b")}>set-b</button>
+                    <button onClick={() => reset()}>reset</button>
+                    <button onClick={() => reset("z")}>reset-z</button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(<App />);
+
+        await user.click(screen.getByText("set-b"));
+        expect(screen.getByTestId("value").textContent).toBe("b");
+
+        await user.click(screen.getByText("reset"));
+        expect(screen.getByTestId("value").textContent).toBe("a");
+
+        await user.click(screen.getByText("reset-z"));
+        expect(screen.getByTestId("value").textContent).toBe("z");
+    });
+
+    it("the captured initial survives strict-mode double-invocation", async () => {
+        const seen: number[] = [];
+        function App() {
+            const [value, setValue, reset] = useUndoableStateOptional(() => {
+                const next = seen.length + 1;
+                seen.push(next);
+                return next;
+            });
+            return (
+                <div>
+                    <output data-testid="value">{value}</output>
+                    <button onClick={() => setValue(99)}>bump</button>
+                    <button onClick={() => reset()}>reset</button>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(<App />);
+
+        const captured = Number(screen.getByTestId("value").textContent);
+        await user.click(screen.getByText("bump"));
+        await user.click(screen.getByText("reset"));
+        expect(Number(screen.getByTestId("value").textContent)).toBe(captured);
     });
 });

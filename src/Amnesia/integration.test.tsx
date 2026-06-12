@@ -6,7 +6,8 @@ import { act, fireEvent, render, screen } from "../test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createAmnesiaStore } from "./history";
-import { AmnesiaProvider, useAmnesiaScope } from "./provider";
+import { AmnesiaProvider, useAmnesiaScope, useAmnesiaScopeOptional } from "./provider";
+import { useAmnesiaFocusClaim, useAmnesiaScopes } from "./use-scopes";
 import { AmnesiaShortcuts } from "./shortcuts";
 import type { Amnesia } from "./types";
 import { useAmnesia } from "./use";
@@ -359,5 +360,139 @@ describe("AmnesiaProvider option forwarding", () => {
         await user.click(screen.getByText("clear"));
         expect(onClear).toHaveBeenCalledTimes(1);
         expect(onClear.mock.calls[0]?.[0]).toBe("default");
+    });
+});
+
+describe("useAmnesiaScopeOptional", () => {
+    it("returns null outside a provider, with and without a scopeId", () => {
+        const tracking: Array<Amnesia | null> = [];
+        const pinned: Array<Amnesia | null> = [];
+        function App() {
+            tracking.push(useAmnesiaScopeOptional());
+            pinned.push(useAmnesiaScopeOptional("canvas"));
+            return null;
+        }
+
+        render(<App />);
+
+        expect(tracking.length).toBeGreaterThan(0);
+        expect(tracking.every((store) => store === null)).toBe(true);
+        expect(pinned.every((store) => store === null)).toBe(true);
+    });
+
+    it("with scopeId, pins to that scope and does not re-render on active-scope changes", async () => {
+        const renders = { pinned: 0 };
+
+        function Pinned() {
+            renders.pinned += 1;
+            const store = useAmnesiaScopeOptional("pinned");
+            return (
+                <button
+                    onClick={() => {
+                        void store?.push({
+                            redo: () => undefined,
+                            undo: () => undefined,
+                            label: "pinned entry",
+                        });
+                    }}
+                >
+                    push-pinned
+                </button>
+            );
+        }
+
+        function ClaimRegion() {
+            const claim = useAmnesiaFocusClaim("canvas");
+            const { activeScopeId } = useAmnesiaScopes();
+            return (
+                <section data-testid="canvas-region" tabIndex={-1} {...claim}>
+                    <output data-testid="active">{activeScopeId}</output>
+                </section>
+            );
+        }
+
+        function DepthReader() {
+            const { past } = useAmnesia("pinned");
+            return <output data-testid="pinned-depth">{past.length}</output>;
+        }
+
+        const user = userEvent.setup();
+        render(
+            <AmnesiaProvider>
+                <Pinned />
+                <ClaimRegion />
+                <DepthReader />
+            </AmnesiaProvider>,
+        );
+
+        const rendersAfterMount = renders.pinned;
+        fireEvent.pointerDown(screen.getByTestId("canvas-region"));
+        expect(screen.getByTestId("active").textContent).toBe("canvas");
+        expect(renders.pinned).toBe(rendersAfterMount);
+
+        await user.click(screen.getByText("push-pinned"));
+        expect(screen.getByTestId("pinned-depth").textContent).toBe("1");
+    });
+
+    it("without scopeId, tracks the active scope", async () => {
+        function Tracking() {
+            const store = useAmnesiaScopeOptional();
+            return (
+                <button
+                    onClick={() => {
+                        void store?.push({
+                            redo: () => undefined,
+                            undo: () => undefined,
+                            label: "tracked entry",
+                        });
+                    }}
+                >
+                    push-tracked
+                </button>
+            );
+        }
+
+        function ClaimRegion() {
+            const claim = useAmnesiaFocusClaim("canvas");
+            const { activeScopeId } = useAmnesiaScopes();
+            return (
+                <section data-testid="canvas-region" tabIndex={-1} {...claim}>
+                    <output data-testid="active">{activeScopeId}</output>
+                </section>
+            );
+        }
+
+        function DepthReader() {
+            const { past: defaultPast } = useAmnesia("default");
+            const { past: canvasPast } = useAmnesia("canvas");
+            return (
+                <div>
+                    <output data-testid="default-depth">{defaultPast.length}</output>
+                    <output data-testid="canvas-depth">{canvasPast.length}</output>
+                </div>
+            );
+        }
+
+        const user = userEvent.setup();
+        render(
+            <AmnesiaProvider>
+                <Tracking />
+                <ClaimRegion />
+                <DepthReader />
+            </AmnesiaProvider>,
+        );
+
+        // No claim yet: pushes land in the default scope.
+        await user.click(screen.getByText("push-tracked"));
+        expect(screen.getByTestId("default-depth").textContent).toBe("1");
+        expect(screen.getByTestId("canvas-depth").textContent).toBe("0");
+
+        // Claim canvas: the tracking store now resolves there.
+        fireEvent.pointerDown(screen.getByTestId("canvas-region"));
+        expect(screen.getByTestId("active").textContent).toBe("canvas");
+
+        await user.click(screen.getByText("push-tracked"));
+        expect(screen.getByTestId("default-depth").textContent).toBe("1");
+        expect(screen.getByTestId("canvas-depth").textContent).toBe("1");
     });
 });

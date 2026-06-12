@@ -7,10 +7,11 @@ Apply these rules whenever a task could introduce or modify undoable application
 - React 18 or 19 are supported peers (`^18.0.0 || ^19.0.0`); both are exercised in CI under `<StrictMode>`.
 - `useAmnesia(...)`, `useAmnesiaLabels(...)`, `useUndoableState(...)`, `useAmnesiaFocusClaim(...)`, `useAmnesiaScopes(...)`, and `<AmnesiaShortcuts />` must run inside an `AmnesiaProvider`.
 - `usePersistedUndoableState(...)` from `react-amnesia/mnemonic` must run inside both an `AmnesiaProvider` and a `MnemonicProvider`.
+- `useUndoableStateOptional(...)` is the provider-optional variant of `useUndoableState` for reusable/library components: identical behavior with a provider; degrades to plain `useState` semantics without one (no throw, no history, `reset` just overwrites the value). `useAmnesiaScopeOptional(scopeId?)` is the low-level analogue and returns `null` outside a provider.
 - A provider owns multiple **scopes**, each an independent `Amnesia` store. The implicit `"default"` scope exists; named scopes are created lazily on first reference.
 - `useAmnesia()` (no arg) tracks the currently active scope and re-renders when active changes. `useAmnesia("canvas")` pins to a named scope.
 - `useAmnesiaLabels(scopeId?)` follows the same scope resolution as `useAmnesia`, but returns only `{ canUndo, canRedo, undoLabel, redoLabel, pending, scopeId }` for menu/toolbar bindings and avoids re-renders when those fields are unchanged.
-- `useUndoableState(initial, { scopeId })` and `usePersistedUndoableState(...)` pin to a named scope (default `"default"`); they do **not** float to the active claim.
+- `useUndoableState(initial, { scopeId })`, `useUndoableStateOptional(...)`, and `usePersistedUndoableState(...)` pin to a named scope (default `"default"`); they do **not** float to the active claim.
 - `useAmnesiaFocusClaim(scopeId)` returns capture-phase focus / pointer-down handlers that mark a surface as the active claimant. The handlers go on a focusable container element.
 - At most one focused-child claim is held at a time. The most recently claimed scope wins; on claim-component unmount, the active falls back to default if the unmounting component held the claim.
 - `<AmnesiaShortcuts />` routes Ctrl+Z / Cmd+Z to the active scope by default. Pin with `<AmnesiaShortcuts scopeId="canvas" />` to ignore claim changes.

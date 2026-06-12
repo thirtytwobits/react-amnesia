@@ -95,6 +95,7 @@
         "Use `coalesceKey` for keystroke / drag bursts so a single Ctrl+Z reverts the whole burst.",
         "A new `push` clears the redo (future) stack — branching is not supported.",
         "`useUndoableState` returns `[value, set, reset]`. `reset(next?)` clears the bound scope's history; it is not undoable.",
+        "`useUndoableStateOptional` is the provider-optional variant for library components: identical with a provider, plain `useState` semantics without one. `useAmnesiaScopeOptional(scopeId?)` returns `null` outside a provider.",
         "Multi-scope: one provider, many independent stores. `useAmnesiaFocusClaim(scopeId)` routes Ctrl+Z to the focused scope.",
         "Transactions collapse N pushes into one composite entry; throw inside `work` runs every buffered undo in reverse.",
         "Lifecycle hooks (`onPush` / `onUndo` / `onRedo` / `onClear`) are post-notify, microtask-deferred, and re-entrant-safe.",
@@ -123,6 +124,7 @@
         "wiring-devtools-for-agent-extension-introspection",
         "cancellable-async-command-with-abort-signal",
         "custom-error-reporting",
-        "history-breadcrumb-ui"
+        "history-breadcrumb-ui",
+        "library-component-with-optional-undo"
     ]
 }

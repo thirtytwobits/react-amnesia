@@ -883,3 +883,42 @@ export function HistoryBreadcrumb() {
 Use when the UI needs to display the history. Snapshots are referentially
 stable until the next mutation, so React's render bailout works without extra
 memoization.
+
+## 21. Library Component With Optional Undo
+
+A reusable component that participates in undo/redo when the host app mounts
+an `AmnesiaProvider`, and silently falls back to plain `useState` semantics
+when it doesn't. No provider detection, no conditional hooks, no errors.
+
+```tsx
+import { useUndoableStateOptional } from "react-amnesia";
+
+// Shipped from a component library; consumers may or may not use amnesia.
+export function RatingPicker({ max = 5 }: { max?: number }) {
+    const [rating, setRating] = useUndoableStateOptional(0, {
+        label: "Set rating",
+        coalesceKey: "edit:rating",
+    });
+
+    return (
+        <div role="radiogroup">
+            {Array.from({ length: max }, (_, i) => (
+                <button key={i} aria-pressed={rating === i + 1} onClick={() => setRating(i + 1)}>
+                    {i + 1}
+                </button>
+            ))}
+        </div>
+    );
+}
+```
+
+Use when:
+
+- the component ships in a library consumed by apps that may not use amnesia
+- with a provider, behavior must be identical to `useUndoableState` (same
+  tuple, same options, pinned to `scopeId` — default `"default"`)
+- without a provider, the value must still work — no history, and `reset`
+  simply overwrites the value
+
+For imperative store access with the same degradation, use
+`useAmnesiaScopeOptional(scopeId?)`, which returns `Amnesia | null`.
