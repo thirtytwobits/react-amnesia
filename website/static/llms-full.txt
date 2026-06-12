@@ -27,6 +27,7 @@
 - Use `coalesceKey` for keystroke / drag bursts so a single Ctrl+Z reverts the whole burst.
 - A new `push` clears the redo (future) stack — branching is not supported.
 - `useUndoableState` returns `[value, set, reset]`. `reset(next?)` clears the bound scope's history; it is not undoable.
+- `useUndoableStateOptional` is the provider-optional variant for library components: identical with a provider, plain `useState` semantics without one. `useAmnesiaScopeOptional(scopeId?)` returns `null` outside a provider.
 - Multi-scope: one provider, many independent stores. `useAmnesiaFocusClaim(scopeId)` routes Ctrl+Z to the focused scope.
 - Transactions collapse N pushes into one composite entry; throw inside `work` runs every buffered undo in reverse.
 - Lifecycle hooks (`onPush` / `onUndo` / `onRedo` / `onClear`) are post-notify, microtask-deferred, and re-entrant-safe.
@@ -94,10 +95,11 @@ Read these pages in order when context is tight:
 - React 18 or 19 are supported peers (`^18.0.0 || ^19.0.0`); both are exercised in CI under `<StrictMode>`.
 - `useAmnesia(...)`, `useAmnesiaLabels(...)`, `useUndoableState(...)`, `useAmnesiaFocusClaim(...)`, `useAmnesiaScopes(...)`, and `<AmnesiaShortcuts />` must run inside an `AmnesiaProvider`.
 - `usePersistedUndoableState(...)` from `react-amnesia/mnemonic` must run inside both an `AmnesiaProvider` and a `MnemonicProvider`.
+- `useUndoableStateOptional(...)` is the provider-optional variant of `useUndoableState` for reusable/library components: identical behavior with a provider; degrades to plain `useState` semantics without one (no throw, no history, `reset` just overwrites the value). `useAmnesiaScopeOptional(scopeId?)` is the low-level analogue and returns `null` outside a provider.
 - A provider owns multiple **scopes**, each an independent `Amnesia` store. The implicit `"default"` scope exists; named scopes are created lazily on first reference.
 - `useAmnesia()` (no arg) tracks the currently active scope and re-renders when active changes. `useAmnesia("canvas")` pins to a named scope.
 - `useAmnesiaLabels(scopeId?)` follows the same scope resolution as `useAmnesia`, but returns only `{ canUndo, canRedo, undoLabel, redoLabel, pending, scopeId }` for menu/toolbar bindings and avoids re-renders when those fields are unchanged.
-- `useUndoableState(initial, { scopeId })` and `usePersistedUndoableState(...)` pin to a named scope (default `"default"`); they do **not** float to the active claim.
+- `useUndoableState(initial, { scopeId })`, `useUndoableStateOptional(...)`, and `usePersistedUndoableState(...)` pin to a named scope (default `"default"`); they do **not** float to the active claim.
 - `useAmnesiaFocusClaim(scopeId)` returns capture-phase focus / pointer-down handlers that mark a surface as the active claimant. The handlers go on a focusable container element.
 - At most one focused-child claim is held at a time. The most recently claimed scope wins; on claim-component unmount, the active falls back to default if the unmounting component held the claim.
 - `<AmnesiaShortcuts />` routes Ctrl+Z / Cmd+Z to the active scope by default. Pin with `<AmnesiaShortcuts scopeId="canvas" />` to ignore claim changes.
@@ -209,6 +211,7 @@ guarantees.
 ## Core Runtime Invariants
 
 - `useAmnesia(...)`, `useAmnesiaLabels(...)`, `useUndoableState(...)`, `useAmnesiaFocusClaim(...)`, `useAmnesiaScopes(...)`, and `<AmnesiaShortcuts />` must run inside an `AmnesiaProvider`.
+- `useUndoableStateOptional(...)` and `useAmnesiaScopeOptional(scopeId?)` are the provider-optional exceptions: outside a provider they never throw — the former degrades to plain `useState` semantics (no history; `reset` only overwrites the value) and the latter returns `null`. With a provider, `useUndoableStateOptional` is behaviorally identical to `useUndoableState`.
 - The history store is in-memory only. Closures are never serialized and the stack does not survive a reload.
 - `Command.redo` and `Command.undo` are required and may be synchronous or return a `Promise<void>`.
 - `Command.do` is optional. When present, it runs once at push time instead of `redo`; it is consumed there and never stored on the entry.
@@ -265,7 +268,7 @@ guarantees.
 
 ## Reset Semantics
 
-- `useUndoableState` returns `[value, set, reset]`. The reset reference is stable across renders.
+- `useUndoableState` returns `[value, set, reset]`. The reset reference is stable across renders. `useUndoableStateOptional` returns the same tuple with the same guarantees; without a provider its `reset` skips the scope clear and only overwrites the value.
 - `reset(next?)` resolves the new value as: `next` (or `next()` for a factory) when supplied, otherwise the value captured on first render. Strict-mode double-invocation does not change the captured initial — it is set once via `useState`'s initializer contract.
 - `reset` calls `store.clear()` on the bound scope FIRST, then writes the resolved value. The clear bumps `epoch` so any in-flight async op stales out cleanly; the rewrite lands in the same microtask.
 - `reset` does not push an entry. It is intentionally not undoable — the wipe is the point.
@@ -307,7 +310,7 @@ guarantees.
 - The provider tracks at most one **focused-child claim** at a time. `claim(scopeId)` sets it; `claim("default")` clears it; `release(scopeId)` clears it only if `scopeId` currently holds it.
 - The active scope is `claim ?? "default"`. `getActiveScopeId()` reads it; `subscribeActive(listener)` notifies on every change.
 - Per-scope option overrides on the provider's `scopes` prop are read at scope-creation time and frozen thereafter. Updating the prop after a scope exists has no effect.
-- `useUndoableState` and `usePersistedUndoableState` pin to an explicit `scopeId` (default `"default"`). They do not track the active claim — React state lives in stable component instances and should not migrate scopes when focus moves.
+- `useUndoableState`, `useUndoableStateOptional`, and `usePersistedUndoableState` pin to an explicit `scopeId` (default `"default"`). They do not track the active claim — React state lives in stable component instances and should not migrate scopes when focus moves.
 - `useAmnesia(scopeId?)` does the opposite: with no arg it tracks the active claim; with an arg it pins.
 - `useAmnesiaLabels(scopeId?)` shares the same scope resolution semantics as `useAmnesia`, but selector-renders only when `{ canUndo, canRedo, undoLabel, redoLabel, pending, scopeId }` changes.
 - `<AmnesiaShortcuts />` resolves the target scope at handler time so live focus claims always route the chord without a re-render. `<AmnesiaShortcuts scopeId="..." />` pins.
@@ -435,13 +438,14 @@ would change user behavior after a Ctrl+Z.
 
 ## `useUndoableState` vs `push` vs `useAmnesia`
 
-| Need                                                          | API                                 | Why                                                                         |
-| ------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------- |
-| Single reversible value, replaces a `useState`                | `useUndoableState(initial, opts)`   | Smallest call site; the hook owns redo and undo closures                    |
-| Mutating something the hook can't own (lists, graphs, canvas) | `useAmnesia().push({ redo, undo })` | Full control over the inverse; pass `{ applied: true }` after mutate        |
-| Reading the stack for UI (history list, breadcrumb, badges)   | `useAmnesia()` snapshot             | Already memo-stable; no need to subscribe manually                          |
-| Menu/toolbar labels + enablement only                         | `useAmnesiaLabels(scopeId?)`        | Selector snapshot avoids re-renders when derived label fields stay the same |
-| Direct programmatic undo / redo (toolbar buttons, menu items) | `useAmnesia().undo()` / `.redo()`   | Resolves to the affected entry id, or `null` when the stack was empty       |
+| Need                                                          | API                                       | Why                                                                                       |
+| ------------------------------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Single reversible value, replaces a `useState`                | `useUndoableState(initial, opts)`         | Smallest call site; the hook owns redo and undo closures                                  |
+| Reusable/library component that may render without a provider | `useUndoableStateOptional(initial, opts)` | Same tuple and options; degrades to plain `useState` when no `AmnesiaProvider` is mounted |
+| Mutating something the hook can't own (lists, graphs, canvas) | `useAmnesia().push({ redo, undo })`       | Full control over the inverse; pass `{ applied: true }` after mutate                      |
+| Reading the stack for UI (history list, breadcrumb, badges)   | `useAmnesia()` snapshot                   | Already memo-stable; no need to subscribe manually                                        |
+| Menu/toolbar labels + enablement only                         | `useAmnesiaLabels(scopeId?)`              | Selector snapshot avoids re-renders when derived label fields stay the same               |
+| Direct programmatic undo / redo (toolbar buttons, menu items) | `useAmnesia().undo()` / `.redo()`         | Resolves to the affected entry id, or `null` when the stack was empty                     |
 
 ## DevTools Registry vs Lifecycle Hooks vs Subscribers
 
@@ -1467,6 +1471,45 @@ Use when the UI needs to display the history. Snapshots are referentially
 stable until the next mutation, so React's render bailout works without extra
 memoization.
 
+## 21. Library Component With Optional Undo
+
+A reusable component that participates in undo/redo when the host app mounts
+an `AmnesiaProvider`, and silently falls back to plain `useState` semantics
+when it doesn't. No provider detection, no conditional hooks, no errors.
+
+```tsx
+import { useUndoableStateOptional } from "react-amnesia";
+
+// Shipped from a component library; consumers may or may not use amnesia.
+export function RatingPicker({ max = 5 }: { max?: number }) {
+    const [rating, setRating] = useUndoableStateOptional(0, {
+        label: "Set rating",
+        coalesceKey: "edit:rating",
+    });
+
+    return (
+        <div role="radiogroup">
+            {Array.from({ length: max }, (_, i) => (
+                <button key={i} aria-pressed={rating === i + 1} onClick={() => setRating(i + 1)}>
+                    {i + 1}
+                </button>
+            ))}
+        </div>
+    );
+}
+```
+
+Use when:
+
+- the component ships in a library consumed by apps that may not use amnesia
+- with a provider, behavior must be identical to `useUndoableState` (same
+  tuple, same options, pinned to `scopeId` — default `"default"`)
+- without a provider, the value must still work — no history, and `reset`
+  simply overwrites the value
+
+For imperative store access with the same degradation, use
+`useAmnesiaScopeOptional(scopeId?)`, which returns `Amnesia | null`.
+
 ## Anti-Patterns
 Source: https://thirtytwobits.github.io/react-amnesia/docs/ai/anti-patterns
 
@@ -2065,7 +2108,8 @@ Wrong:
 Prefer:
 
 - one explicit provider per undo scope (often per document or workspace)
-- `useAmnesiaScopeOptional()` only for reusable components that should silently degrade outside a provider
+- `useUndoableStateOptional(...)` for reusable/library components holding a single value that should silently degrade to `useState` semantics outside a provider
+- `useAmnesiaScopeOptional(scopeId?)` only when such a component needs direct store access (imperative pushes) rather than a single value
 
 ## AI Assistant Setup
 Source: https://thirtytwobits.github.io/react-amnesia/docs/ai/assistant-setup

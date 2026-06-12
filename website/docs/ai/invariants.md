@@ -18,6 +18,7 @@ guarantees.
 ## Core Runtime Invariants
 
 - `useAmnesia(...)`, `useAmnesiaLabels(...)`, `useUndoableState(...)`, `useAmnesiaFocusClaim(...)`, `useAmnesiaScopes(...)`, and `<AmnesiaShortcuts />` must run inside an `AmnesiaProvider`.
+- `useUndoableStateOptional(...)` and `useAmnesiaScopeOptional(scopeId?)` are the provider-optional exceptions: outside a provider they never throw — the former degrades to plain `useState` semantics (no history; `reset` only overwrites the value) and the latter returns `null`. With a provider, `useUndoableStateOptional` is behaviorally identical to `useUndoableState`.
 - The history store is in-memory only. Closures are never serialized and the stack does not survive a reload.
 - `Command.redo` and `Command.undo` are required and may be synchronous or return a `Promise<void>`.
 - `Command.do` is optional. When present, it runs once at push time instead of `redo`; it is consumed there and never stored on the entry.
@@ -74,7 +75,7 @@ guarantees.
 
 ## Reset Semantics
 
-- `useUndoableState` returns `[value, set, reset]`. The reset reference is stable across renders.
+- `useUndoableState` returns `[value, set, reset]`. The reset reference is stable across renders. `useUndoableStateOptional` returns the same tuple with the same guarantees; without a provider its `reset` skips the scope clear and only overwrites the value.
 - `reset(next?)` resolves the new value as: `next` (or `next()` for a factory) when supplied, otherwise the value captured on first render. Strict-mode double-invocation does not change the captured initial — it is set once via `useState`'s initializer contract.
 - `reset` calls `store.clear()` on the bound scope FIRST, then writes the resolved value. The clear bumps `epoch` so any in-flight async op stales out cleanly; the rewrite lands in the same microtask.
 - `reset` does not push an entry. It is intentionally not undoable — the wipe is the point.
@@ -116,7 +117,7 @@ guarantees.
 - The provider tracks at most one **focused-child claim** at a time. `claim(scopeId)` sets it; `claim("default")` clears it; `release(scopeId)` clears it only if `scopeId` currently holds it.
 - The active scope is `claim ?? "default"`. `getActiveScopeId()` reads it; `subscribeActive(listener)` notifies on every change.
 - Per-scope option overrides on the provider's `scopes` prop are read at scope-creation time and frozen thereafter. Updating the prop after a scope exists has no effect.
-- `useUndoableState` and `usePersistedUndoableState` pin to an explicit `scopeId` (default `"default"`). They do not track the active claim — React state lives in stable component instances and should not migrate scopes when focus moves.
+- `useUndoableState`, `useUndoableStateOptional`, and `usePersistedUndoableState` pin to an explicit `scopeId` (default `"default"`). They do not track the active claim — React state lives in stable component instances and should not migrate scopes when focus moves.
 - `useAmnesia(scopeId?)` does the opposite: with no arg it tracks the active claim; with an arg it pins.
 - `useAmnesiaLabels(scopeId?)` shares the same scope resolution semantics as `useAmnesia`, but selector-renders only when `{ canUndo, canRedo, undoLabel, redoLabel, pending, scopeId }` changes.
 - `<AmnesiaShortcuts />` resolves the target scope at handler time so live focus claims always route the chord without a re-render. `<AmnesiaShortcuts scopeId="..." />` pins.

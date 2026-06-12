@@ -599,4 +599,5 @@ Wrong:
 Prefer:
 
 - one explicit provider per undo scope (often per document or workspace)
-- `useAmnesiaScopeOptional()` only for reusable components that should silently degrade outside a provider
+- `useUndoableStateOptional(...)` for reusable/library components holding a single value that should silently degrade to `useState` semantics outside a provider
+- `useAmnesiaScopeOptional(scopeId?)` only when such a component needs direct store access (imperative pushes) rather than a single value

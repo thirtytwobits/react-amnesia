@@ -202,16 +202,22 @@ export function useAmnesiaScope(scopeId?: string): Amnesia {
 }
 
 /**
- * Returns the active-scope-tracking store when a provider is mounted;
- * otherwise `null`.
+ * Optional-provider analogue of {@link useAmnesiaScope}. Returns `null` when
+ * no provider is mounted; use this when a reusable component should silently
+ * degrade outside a provider.
+ *
+ * With an explicit `scopeId`, pins to that scope and never re-renders on
+ * active-scope changes. Without one, tracks the current active scope and
+ * re-renders when it changes.
  */
-export function useAmnesiaScopeOptional(): Amnesia | null {
+export function useAmnesiaScopeOptional(scopeId?: string): Amnesia | null {
     const api = useAmnesiaProviderApiOptional();
-    const subscribe = api?.subscribeActive ?? noopSubscribe;
+    const subscribe = api === null || scopeId !== undefined ? noopSubscribe : api.subscribeActive;
     const getSnapshot = useMemo(() => {
+        if (scopeId !== undefined) return () => scopeId;
         if (!api) return () => DEFAULT_SCOPE_ID;
         return api.getActiveScopeId;
-    }, [api]);
+    }, [api, scopeId]);
     const resolvedId = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     return api ? api.getScope(resolvedId) : null;
 }
