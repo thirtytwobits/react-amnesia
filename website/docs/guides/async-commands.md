@@ -61,6 +61,13 @@ and one busy error (the second). Drop-on-busy is a deliberate choice:
 queueing would silently delay user actions in ways that hide ordering
 bugs.
 
+A `push(command, { applied: true })` is the exception. It records a change
+the application has already made, such as typing in an editor while an
+async undo awaits its server, and dropping it would lose that change from
+the history. The store commits it after the in-flight op settles, in the
+order such pushes were made, and its Promise resolves to the entry id
+then. A `clear()` or `dispose()` before then resolves it to `null`.
+
 If you genuinely need to batch multiple steps into a single composite
 entry, use a [transaction](./transactions).
 

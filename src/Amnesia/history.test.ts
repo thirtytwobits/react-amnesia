@@ -578,6 +578,84 @@ describe("createAmnesiaStore — async behavior", () => {
         expect(store.getSnapshot().pending).toBe(false);
     });
 
+    it("commits an applied push made during an async undo after the undo", async () => {
+        const onError = vi.fn();
+        const store = createAmnesiaStore({ onError });
+        let release!: () => void;
+        const blocker = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        await store.push({ label: "a", redo: () => undefined, undo: () => blocker });
+
+        const undone = store.undo();
+        const pushed = store.push({ label: "b", redo: () => undefined, undo: () => undefined }, { applied: true });
+        expect(store.getSnapshot().past.map((entry) => entry.label)).toEqual(["a"]);
+
+        release();
+        await undone;
+        const id = await pushed;
+        await flushMicrotasks();
+
+        expect(id).not.toBeNull();
+        expect(store.getSnapshot().past.map((entry) => entry.label)).toEqual(["b"]);
+        expect(store.getSnapshot().canRedo).toBe(false);
+        expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("commits applied pushes made during an async push after it, in the order they were made", async () => {
+        const store = createAmnesiaStore();
+        let release!: () => void;
+        const blocker = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+
+        const first = store.push({ label: "a", redo: () => blocker, undo: () => undefined });
+        const second = store.push({ label: "b", redo: () => undefined, undo: () => undefined }, { applied: true });
+        const third = store.push({ label: "c", redo: () => undefined, undo: () => undefined }, { applied: true });
+
+        release();
+        await Promise.all([first, second, third]);
+
+        expect(store.getSnapshot().past.map((entry) => entry.label)).toEqual(["a", "b", "c"]);
+        expect(store.getSnapshot().pending).toBe(false);
+    });
+
+    it("commits an applied push made during an async undo that fails after the entry the undo kept", async () => {
+        const onError = vi.fn();
+        const store = createAmnesiaStore({ onError });
+        let fail!: (error: Error) => void;
+        const blocker = new Promise<void>((_, reject) => {
+            fail = reject;
+        });
+        await store.push({ label: "a", redo: () => undefined, undo: () => blocker });
+
+        const undone = store.undo();
+        const pushed = store.push({ label: "b", redo: () => undefined, undo: () => undefined }, { applied: true });
+
+        fail(new Error("refused"));
+        expect(await undone).toBeNull();
+        expect(await pushed).not.toBeNull();
+
+        expect(store.getSnapshot().past.map((entry) => entry.label)).toEqual(["a", "b"]);
+    });
+
+    it("resolves an applied push made during an async op to null when clear() runs first", async () => {
+        const store = createAmnesiaStore({ onError: () => undefined });
+        let release!: () => void;
+        const blocker = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+
+        const first = store.push({ redo: () => blocker, undo: () => undefined });
+        const pushed = store.push({ redo: () => undefined, undo: () => undefined }, { applied: true });
+        store.clear();
+        release();
+        await first;
+
+        expect(await pushed).toBeNull();
+        expect(store.getSnapshot().past).toHaveLength(0);
+    });
+
     it("drops amend while another op is pending and reports busy", async () => {
         const onError = vi.fn();
         const store = createAmnesiaStore({ onError });

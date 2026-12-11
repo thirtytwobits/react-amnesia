@@ -15,6 +15,9 @@
  *   flight, the snapshot's `pending` flag is `true` and concurrent
  *   `push` / `undo` / `redo` calls resolve to `null` (reported via
  *   `onError({ phase: "busy" })`).
+ * - A `push(command, { applied: true })` made while a handler is in flight
+ *   records a change that has already happened, so it is not dropped. It
+ *   commits after the in-flight op settles, in the order it was made.
  * - `clear()` and `dispose()` bump an internal `epoch` counter. An in-flight
  *   op whose `epoch` snapshot disagrees with the current value on resume
  *   resolves to `null` and is reported as `onError({ phase: "stale" })`.
@@ -86,6 +89,14 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
         controller: AbortController;
     }
     let activeTransaction: TransactionState | null = null;
+
+    // Applied pushes made while an op was in flight, oldest first. Each
+    // commits once the store is idle again, ordered after the op.
+    interface DeferredPush {
+        command: Command;
+        resolve: (id: number | null) => void;
+    }
+    let deferred: DeferredPush[] = [];
     let snapshot: AmnesiaState = freezeSnapshot(past, future, version, epoch, pendingTokens, metaTransform);
     const listeners = new Set<() => void>();
 
@@ -179,6 +190,13 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
     };
 
     const notify = (): void => {
+        if (pendingTokens.size === 0 && deferred.length > 0) {
+            const settled = deferred;
+            deferred = [];
+            for (const push of settled) {
+                push.resolve(commitPush(push.command));
+            }
+        }
         snapshot = freezeSnapshot(past, future, version, epoch, pendingTokens, metaTransform);
         // Snapshot the listener list so callbacks added or removed during
         // dispatch do not affect the current tick.
@@ -192,6 +210,22 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
         }
         drainHooks();
         drainErrors();
+    };
+
+    /** Commits the deferred pushes when the store is idle and holds any. */
+    const settleDeferred = (): void => {
+        if (pendingTokens.size === 0 && deferred.length > 0) {
+            notify();
+        }
+    };
+
+    /** Resolves every deferred push to `null` without committing it. */
+    const dropDeferred = (): void => {
+        const dropped = deferred;
+        deferred = [];
+        for (const push of dropped) {
+            push.resolve(null);
+        }
     };
 
     const buildErrorContext = (
@@ -248,6 +282,7 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
         } catch (error) {
             pendingTokens.delete(token);
             inFlightControllers.delete(token);
+            settleDeferred();
             scheduleError(error, buildErrorContext(phase, phase !== "push", prepared.entry));
             if (phase === "push") throw error;
             return null;
@@ -306,8 +341,74 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
         return id;
     };
 
+    /** Puts `cmd` on the past stack, coalescing it with the newest entry when it may. */
+    const commitPush = (cmd: Command): number => {
+        const now = nowMs();
+        const previous = past[past.length - 1];
+        const effectiveCoalesceWindowMs = resolveEffectiveCoalesceWindowMs(cmd.coalesceWindowMs, coalesceWindowMs);
+        const withinCoalesceWindow =
+            effectiveCoalesceWindowMs === Number.POSITIVE_INFINITY ||
+            (effectiveCoalesceWindowMs !== null &&
+                previous !== undefined &&
+                now - previous.pushedAt <= effectiveCoalesceWindowMs);
+        const canCoalesce =
+            previous !== undefined &&
+            cmd.coalesceKey !== undefined &&
+            cmd.coalesceKey !== "" &&
+            previous.coalesceKey === cmd.coalesceKey &&
+            withinCoalesceWindow;
+
+        if (canCoalesce && previous !== undefined) {
+            // Replace the redo with the latest one but keep the
+            // original undo so a single Ctrl+Z reverts the entire
+            // coalesced burst. Per the lifecycle-hook contract, this
+            // does NOT fire `onPush` — the burst is one logical
+            // user action and only the originating push counts.
+            const merged: InternalEntry = {
+                id: previous.id,
+                pushedAt: now,
+                redo: cmd.redo,
+                undo: previous.undo,
+                ...(cmd.label !== undefined ? { label: cmd.label } : {}),
+                ...(cmd.coalesceKey !== undefined ? { coalesceKey: cmd.coalesceKey } : {}),
+                ...(cmd.meta !== undefined ? { meta: cmd.meta } : {}),
+            };
+            past = [...past.slice(0, -1), merged];
+            future = [];
+            version += 1;
+            return merged.id;
+        }
+
+        const entry: InternalEntry = {
+            id: nextId++,
+            pushedAt: now,
+            redo: cmd.redo,
+            undo: cmd.undo,
+            ...(cmd.label !== undefined ? { label: cmd.label } : {}),
+            ...(cmd.coalesceKey !== undefined ? { coalesceKey: cmd.coalesceKey } : {}),
+            ...(cmd.meta !== undefined ? { meta: cmd.meta } : {}),
+        };
+
+        past = [...past, entry];
+        if (past.length > capacity) {
+            past = past.slice(past.length - capacity);
+        }
+        future = [];
+        version += 1;
+        if (onPushHook) {
+            hookQueue.push({ kind: "push", entry: toPublic(entry, metaTransform) });
+        }
+        return entry.id;
+    };
+
     const push: Amnesia["push"] = (command: Command, pushOptions?: PushOptions): Promise<number | null> => {
         const applied = pushOptions?.applied === true;
+
+        if (applied && !disposed && pendingTokens.size > 0) {
+            return new Promise((resolve) => {
+                deferred.push({ command, resolve });
+            });
+        }
 
         return startOp(
             "push",
@@ -319,67 +420,7 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
                 invoke: applied ? () => undefined : (signal) => (command.do ?? command.redo)(signal),
                 payload: command,
             }),
-            (cmd: Command) => {
-                const now = nowMs();
-                const previous = past[past.length - 1];
-                const effectiveCoalesceWindowMs = resolveEffectiveCoalesceWindowMs(
-                    cmd.coalesceWindowMs,
-                    coalesceWindowMs,
-                );
-                const withinCoalesceWindow =
-                    effectiveCoalesceWindowMs === Number.POSITIVE_INFINITY ||
-                    (effectiveCoalesceWindowMs !== null &&
-                        previous !== undefined &&
-                        now - previous.pushedAt <= effectiveCoalesceWindowMs);
-                const canCoalesce =
-                    previous !== undefined &&
-                    cmd.coalesceKey !== undefined &&
-                    cmd.coalesceKey !== "" &&
-                    previous.coalesceKey === cmd.coalesceKey &&
-                    withinCoalesceWindow;
-
-                if (canCoalesce && previous !== undefined) {
-                    // Replace the redo with the latest one but keep the
-                    // original undo so a single Ctrl+Z reverts the entire
-                    // coalesced burst. Per the lifecycle-hook contract, this
-                    // does NOT fire `onPush` — the burst is one logical
-                    // user action and only the originating push counts.
-                    const merged: InternalEntry = {
-                        id: previous.id,
-                        pushedAt: now,
-                        redo: cmd.redo,
-                        undo: previous.undo,
-                        ...(cmd.label !== undefined ? { label: cmd.label } : {}),
-                        ...(cmd.coalesceKey !== undefined ? { coalesceKey: cmd.coalesceKey } : {}),
-                        ...(cmd.meta !== undefined ? { meta: cmd.meta } : {}),
-                    };
-                    past = [...past.slice(0, -1), merged];
-                    future = [];
-                    version += 1;
-                    return merged.id;
-                }
-
-                const entry: InternalEntry = {
-                    id: nextId++,
-                    pushedAt: now,
-                    redo: cmd.redo,
-                    undo: cmd.undo,
-                    ...(cmd.label !== undefined ? { label: cmd.label } : {}),
-                    ...(cmd.coalesceKey !== undefined ? { coalesceKey: cmd.coalesceKey } : {}),
-                    ...(cmd.meta !== undefined ? { meta: cmd.meta } : {}),
-                };
-
-                past = [...past, entry];
-                if (past.length > capacity) {
-                    past = past.slice(past.length - capacity);
-                }
-                future = [];
-                version += 1;
-                if (onPushHook) {
-                    hookQueue.push({ kind: "push", entry: toPublic(entry, metaTransform) });
-                }
-                return entry.id;
-            },
+            commitPush,
         );
     };
 
@@ -641,6 +682,7 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
             pendingTokens.delete(token);
             inFlightControllers.delete(token);
             await runUndosInReverse(state.bufferedUndos, freshSignal());
+            settleDeferred();
             scheduleError(error, buildErrorContext("push", false));
             throw error;
         }
@@ -701,6 +743,9 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
         if (past.length === 0 && future.length === 0 && !hadPending) return;
         past = [];
         future = [];
+        // A deferred push was made before the clear, which empties it with
+        // the rest of the history.
+        dropDeferred();
         // Bump epoch so any in-flight async op detects the staleness on
         // resume and resolves as a stale-drop without committing.
         epoch += 1;
@@ -732,6 +777,7 @@ export function createAmnesiaStore(options: AmnesiaStoreOptions = {}): Amnesia {
         // as no-ops. Do not notify subscribers — listeners are typically
         // being torn down by the unmounting provider.
         epoch += 1;
+        dropDeferred();
         for (const controller of inFlightControllers.values()) {
             controller.abort();
         }

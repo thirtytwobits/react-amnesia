@@ -544,7 +544,8 @@ Prefer:
 
 The store is single-flight. A second `push` while another is pending resolves
 to `null` and fires `onError({ phase: "busy" })` — the user's action is
-**dropped**, not queued.
+**dropped**, not queued. A push with `{ applied: true }` records a change
+already made, and commits after the pending op settles.
 
 Wrong:
 

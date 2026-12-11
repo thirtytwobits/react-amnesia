@@ -204,6 +204,10 @@ export interface PushOptions {
      * and skips the initial `redo()` invocation. The entry still goes onto
      * the stack as if it had just been applied.
      *
+     * An applied push made while another op is in flight is not dropped as
+     * busy: it commits after that op settles, in the order such pushes were
+     * made.
+     *
      * Defaults to `false` (Amnesia calls `redo()` on push).
      */
     applied?: boolean;
@@ -480,6 +484,9 @@ export interface Amnesia {
      * - Resolves to `null` when the call was dropped because another op was
      *   in flight (`onError({ phase: "busy" })`) or because `clear()` /
      *   provider unmount raced the await (`onError({ phase: "stale" })`).
+     * - With `{ applied: true }` while another op is in flight, resolves to
+     *   the entry id once that op settles and the entry commits after it, or
+     *   to `null` when `clear()` / provider unmount runs first.
      * - Rejects with the original error when the command's `redo` throws on
      *   initial application; the entry is not added to the stack.
      */
