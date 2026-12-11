@@ -39,6 +39,7 @@ guarantees.
 - Two consecutive pushes coalesce when they share the same non-empty `coalesceKey` and the second arrives within the effective coalescing window. Window resolution is per push: `command.coalesceWindowMs` (when defined) overrides the scope value; `Number.POSITIVE_INFINITY` removes the time bound; `<= 0` disables coalescing for that push; non-finite values other than `+Infinity` do not coalesce. The merged entry keeps the earlier `undo` and the latest `redo` so a single undo reverts the whole burst. Each push's `do` is invoked at its own push time; the merged entry never stores a `do`.
 - A throwing `redo()` or `undo()` leaves the entry in place and surfaces via `onError({ phase: "undo" | "redo", recoverable: true })`. The application is responsible for retry or recovery.
 - Concurrent operations while `pending === true` resolve to `null` and surface as `onError({ phase: "busy" })`. The store is single-flight.
+- A `push(command, { applied: true })` while `pending === true` is the exception: it records a change the application has already made, so the store commits it after the in-flight op settles, in the order such pushes were made, and resolves to its entry id then. A `clear()` or `dispose()` before then resolves it to `null`.
 - An async op whose `await` outlasts a `clear()` or `dispose()` resolves to `null` and surfaces as `onError({ phase: "stale" })`. State has already been cleared by the racing call.
 - `onError` invocations are deferred until `pendingTokens` is empty so a handler that calls `push` / `undo` / `redo` re-entrantly always sees a quiescent store.
 - The default `onError` handler logs to `console.error` with the prefix `[Amnesia]`. A custom handler that itself throws is caught and ignored.
@@ -97,7 +98,7 @@ guarantees.
 
 ## Transactions
 
-- `transaction(label?, work)` is per-scope. The store is single-flight while the transaction runs; concurrent `push` / `undo` / `redo` from outside the work function hit `phase: "busy"` and resolve to `null`.
+- `transaction(label?, work)` is per-scope. The store is single-flight while the transaction runs; concurrent `push` / `undo` / `redo` from outside the work function hit `phase: "busy"` and resolve to `null`. An applied push from outside the work function commits after the transaction settles.
 - `tx.push(command)` invokes `command.do ?? command.redo` synchronously (or awaits if it returns a Promise) and appends `command.redo` and `command.undo` to the buffer. The composite entry stores `redo` (not `do`) for replay.
 - The composite's `redo` runs every buffered `redo` in original order; its `undo` runs every buffered `undo` in **reverse** order. Both await async handlers.
 - Sync `work` commits with a single notify (no observable `pending: true`). Async `work` notifies twice: at await-start and at commit / rollback / stale-resolution.
@@ -137,13 +138,14 @@ guarantees.
 `push(command, options?)` follows this order:
 
 1. If the store is disposed, resolve to `null`.
-2. If `pendingTokens` is non-empty (another op is in flight), schedule `onError({ phase: "busy" })` and resolve to `null`.
-3. If `options.applied` is not `true`, invoke `command.do ?? command.redo`. A synchronous throw is scheduled as `onError({ phase: "push" })` and re-thrown to the caller; the entry is not added.
-4. If the invoked handler returned a Promise, notify subscribers (so `pending: true` is observable), then `await` it. A rejection schedules `onError({ phase: "push" })` and re-throws.
-5. After resume, if the store's `epoch` has changed (a `clear()` or `dispose()` raced the await), schedule `onError({ phase: "stale" })` and resolve to `null` without committing.
-6. Read the most recent past entry. If it shares a non-empty `coalesceKey` with the new command, resolve the effective coalescing window for this push (`command.coalesceWindowMs` override or scope default), then coalesce only when the effective rule allows it and the elapsed wall-clock time is within bounds. On coalesce, replace with a merged entry (latest `redo`, original `undo`, latest label / coalesceKey / meta) and clear the future stack.
-7. Otherwise, append a new entry with a fresh monotonic id. If the past stack now exceeds `capacity`, drop the oldest entry. Clear the future stack.
-8. Increment `version`, remove the pending token, rebuild the frozen snapshot, and notify subscribers. Drain any deferred `onError` calls now that `pendingTokens` is empty.
+2. If `pendingTokens` is non-empty (another op is in flight) and `options.applied` is `true`, hold the command. Once `pendingTokens` is empty, the next notify commits each held command by steps 7 and 8, oldest first, and resolves its Promise to the entry id. A `clear()` or `dispose()` before then resolves it to `null`.
+3. If `pendingTokens` is non-empty and `options.applied` is not `true`, schedule `onError({ phase: "busy" })` and resolve to `null`.
+4. If `options.applied` is not `true`, invoke `command.do ?? command.redo`. A synchronous throw is scheduled as `onError({ phase: "push" })` and re-thrown to the caller; the entry is not added.
+5. If the invoked handler returned a Promise, notify subscribers (so `pending: true` is observable), then `await` it. A rejection schedules `onError({ phase: "push" })` and re-throws.
+6. After resume, if the store's `epoch` has changed (a `clear()` or `dispose()` raced the await), schedule `onError({ phase: "stale" })` and resolve to `null` without committing.
+7. Read the most recent past entry. If it shares a non-empty `coalesceKey` with the new command, resolve the effective coalescing window for this push (`command.coalesceWindowMs` override or scope default), then coalesce only when the effective rule allows it and the elapsed wall-clock time is within bounds. On coalesce, replace with a merged entry (latest `redo`, original `undo`, latest label / coalesceKey / meta) and clear the future stack.
+8. Otherwise, append a new entry with a fresh monotonic id. If the past stack now exceeds `capacity`, drop the oldest entry. Clear the future stack.
+9. Increment `version`, remove the pending token, rebuild the frozen snapshot, and notify subscribers. Drain any deferred `onError` calls now that `pendingTokens` is empty.
 
 ## Exact Undo / Redo Lifecycle
 

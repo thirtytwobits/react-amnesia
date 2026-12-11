@@ -133,6 +133,7 @@ would change user behavior after a Ctrl+Z.
 | `useUndoableState` setter                                           | Stays sync-feeling — internal handlers are sync, no `pending` window                                |
 | Need to coalesce rapid bursts                                       | Sync handlers — coalescing across async commands is fragile                                         |
 | Mid-command another `push` arrives                                  | Second call resolves to `null`, fires `onError({ phase: "busy" })`                                  |
+| Mid-command a `push(..., { applied: true })` arrives                | Commits after the in-flight command settles; resolves to its entry id then                          |
 | `clear()` runs while an async command is awaiting                   | Command resolves to `null`, fires `onError({ phase: "stale" })`                                     |
 | In-flight async command's own `redo` rejects                        | Promise rejects to caller; `onError({ phase: "push" })`; entry not added                            |
 | `undo` / `redo` handler throws (sync or async)                      | Resolves to `null`; entry stays in place; `onError({ phase: "undo" \| "redo", recoverable: true })` |
